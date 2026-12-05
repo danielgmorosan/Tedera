@@ -28,8 +28,7 @@ import {
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
-import { useWallet } from "@/context/wallet-context";
-import { ethers } from "ethers";
+import { getListing, getDividends } from "@/lib/market";
 import {
   Carousel,
   CarouselContent,
@@ -58,7 +57,8 @@ interface Property {
   pricePerShare?: number;
   lastDistribution?: string;
   nextDistribution?: string;
-  saleContractAddress?: string;
+  tokenAddress?: string;
+  tokenId?: string;
   status?: "open" | "closed";
 }
 
@@ -105,76 +105,50 @@ export function PropertyDetail({ property, onBack }: PropertyDetailProps) {
   
   const Icon = typeIcons[property.type];
   const iconColor = typeColors[property.type];
-  const { provider } = useWallet();
 
-  // Fetch real ownership data from blockchain
+  // Sale progress and dividend history, read straight from Hedera.
   useEffect(() => {
-    const fetchOwnershipData = async () => {
-      if (!property.saleContractAddress || !provider) {
-        return;
-      }
-
+    if (!property.tokenAddress) {
+      setLoadingDistributions(false);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
       try {
-        const PropertySaleABI = [
-          "function totalShares() external view returns (uint256)",
-          "function sharesSold() external view returns (uint256)",
-        ];
-
-        const saleContract = new ethers.Contract(
-          property.saleContractAddress,
-          PropertySaleABI,
-          provider
-        );
-
-        const totalSharesWei = await saleContract.totalShares();
-        const sharesSoldWei = await saleContract.sharesSold();
-        
-        const totalShares = parseFloat(ethers.utils.formatUnits(totalSharesWei, 18));
-        const sharesSold = parseFloat(ethers.utils.formatUnits(sharesSoldWei, 18));
-        const availableShares = totalShares - sharesSold;
-        const ownedPercentage = totalShares > 0 ? (sharesSold / totalShares) * 100 : 0;
-
-        setRealOwnership({
-          sharesSold,
-          availableShares,
-          ownedPercentage,
-        });
-      } catch (error) {
-        console.error('Error fetching ownership data:', error);
-      }
-    };
-
-    fetchOwnershipData();
-  }, [property.saleContractAddress, provider]);
-
-  // Fetch distribution data
-  useEffect(() => {
-    const fetchDistributions = async () => {
-      if (!property.id) {
-        setLoadingDistributions(false);
-        return;
-      }
-
-      try {
-        setLoadingDistributions(true);
-        const token = typeof window !== 'undefined' ? localStorage.getItem('hedera-auth-token') : null;
-        const response = await fetch(`/api/distributions/property/${property.id}`, {
-          headers: token ? { 'Authorization': `Bearer ${token}` } : {},
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          setDistributions(data.distributions || []);
+        const [listing, dividends] = await Promise.all([
+          getListing(property.tokenAddress!),
+          getDividends(property.tokenAddress!).catch(() => []),
+        ]);
+        if (cancelled) return;
+        if (listing) {
+          setRealOwnership({
+            sharesSold: listing.sharesSold,
+            availableShares: listing.remaining,
+            ownedPercentage: listing.maxShares > 0 ? (listing.sharesSold / listing.maxShares) * 100 : 0,
+          });
         }
+        setDistributions(
+          dividends
+            .filter((d) => !d.isDisabled)
+            .sort((a, b) => b.executionDate.getTime() - a.executionDate.getTime())
+            .map((d) => ({
+              _id: String(d.dividendId),
+              property: property.id,
+              totalAmount: d.fundedHbar,
+              description: `${d.amountPerShareHbar} HBAR per share`,
+              executedAt: d.executionDate,
+            })),
+        );
       } catch (error) {
-        console.error('Error fetching distributions:', error);
+        console.error("Error loading on-chain data:", error);
       } finally {
-        setLoadingDistributions(false);
+        if (!cancelled) setLoadingDistributions(false);
       }
+    })();
+    return () => {
+      cancelled = true;
     };
-
-    fetchDistributions();
-  }, [property.id]);
+  }, [property.tokenAddress, property.id]);
 
   // Use real data if available, otherwise fallback to property.availableSupply
   const ownedPercentage = realOwnership 

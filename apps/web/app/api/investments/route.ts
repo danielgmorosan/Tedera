@@ -1,81 +1,64 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { dbConnect } from "@/app/../lib/db";
-import { Investment } from "@/app/../models/Investment";
-import { Property } from "@/app/../models/Property";
-import { bearerToPayload } from "@/app/../lib/api/auth";
-import { parsePagination, buildSkipLimit } from "@/app/../lib/api/pagination";
+import mongoose from "mongoose";
+import { dbConnect } from "@/lib/db";
+import { Investment } from "@/models/Investment";
+import { Property } from "@/models/Property";
+import { requireSession } from "@/lib/api/auth";
+import { chainFieldsFor } from "@/lib/api/property-sync";
 
-const investSchema = z.object({
+export const runtime = "nodejs";
+
+const schema = z.object({
   propertyId: z.string(),
   shares: z.number().int().positive(),
-  transactionHash: z.string().optional(),
+  transactionId: z.string().min(5).max(120),
 });
 
+/** GET /api/investments — the caller's purchase history (display only; balances come from the chain). */
 export async function GET(req: NextRequest) {
+  const session = requireSession(req);
+  if (session instanceof NextResponse) return session;
   await dbConnect();
-  const payload = bearerToPayload(req.headers.get("authorization"));
-  if (!payload)
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const params = parsePagination(new URL(req.url).searchParams, {
-    pageSize: 20,
-    sort: "-createdAt",
-  });
-  const { skip, limit } = buildSkipLimit(params);
-  let sort: any = { createdAt: -1 };
-  if (params.sort) {
-    const field = params.sort.replace("-", "");
-    sort = { [field]: params.sort.startsWith("-") ? -1 : 1 };
-  }
-  const [items, total] = await Promise.all([
-    Investment.find({ user: payload.sub })
-      .populate("property")
-      .sort(sort)
-      .skip(skip)
-      .limit(limit)
-      .lean(),
-    Investment.countDocuments({ user: payload.sub }),
-  ]);
-  return NextResponse.json({
-    investments: items,
-    page: params.page,
-    pageSize: params.pageSize,
-    total,
-    totalPages: Math.ceil(total / params.pageSize),
-  });
+  const investments = await Investment.find({ user: session.sub }).populate("property").sort({ createdAt: -1 }).limit(200).lean();
+  return NextResponse.json({ investments });
 }
 
+/**
+ * POST /api/investments — record a purchase after it succeeded on-chain, and
+ * refresh the property's cached availability from the chain.
+ */
 export async function POST(req: NextRequest) {
-  try {
-    await dbConnect();
-    const payload = bearerToPayload(req.headers.get("authorization"));
-    if (!payload)
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    const body = await req.json();
-    const data = investSchema.parse(body);
-    const property = await Property.findById(data.propertyId);
-    if (!property)
-      return NextResponse.json(
-        { error: "Property not found" },
-        { status: 404 }
-      );
-    if (property.availableShares < data.shares)
-      return NextResponse.json({ error: "Not enough shares" }, { status: 400 });
-    const amount = data.shares * property.pricePerShare;
-    const investment = await Investment.create({
-      user: payload.sub,
-      property: property.id,
-      shares: data.shares,
-      amount,
-      transactionHash: data.transactionHash,
-    });
-    property.availableShares -= data.shares;
+  const session = requireSession(req);
+  if (session instanceof NextResponse) return session;
+  const parsed = schema.safeParse(await req.json().catch(() => ({})));
+  if (!parsed.success) return NextResponse.json({ error: "Invalid data" }, { status: 400 });
+  const data = parsed.data;
+
+  await dbConnect();
+  if (!mongoose.isValidObjectId(data.propertyId)) return NextResponse.json({ error: "Property not found" }, { status: 404 });
+  const property = await Property.findById(data.propertyId);
+  if (!property) return NextResponse.json({ error: "Property not found" }, { status: 404 });
+
+  const investment = await Investment.findOneAndUpdate(
+    { transactionId: data.transactionId },
+    {
+      $setOnInsert: {
+        user: session.sub,
+        property: property._id,
+        shares: data.shares,
+        amount: data.shares * property.pricePerShare,
+        transactionId: data.transactionId,
+      },
+    },
+    { upsert: true, new: true },
+  );
+
+  const chain = await chainFieldsFor(property.tokenAddress).catch(() => null);
+  if (chain) {
+    const { issuerAddress: _issuer, ...cached } = chain;
+    property.set(cached);
     await property.save();
-    return NextResponse.json({ investment }, { status: 201 });
-  } catch (err: any) {
-    return NextResponse.json(
-      { error: err.message || "Investment failed" },
-      { status: 400 }
-    );
   }
+  return NextResponse.json({ investment }, { status: 201 });
 }

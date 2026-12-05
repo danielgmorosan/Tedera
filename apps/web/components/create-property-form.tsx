@@ -1,1032 +1,416 @@
 "use client"
 
-import type React from "react"
-
-import { useState, useRef } from "react"
+import { useEffect, useState } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
+import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Badge } from "@/components/ui/badge"
-import { Separator } from "@/components/ui/separator"
-import { Plus, X, Upload, CheckCircle, Building2, DollarSign, Leaf, ImageIcon, Trash2, Coins, ExternalLink } from "lucide-react"
-import { useAuth } from "@/context/auth-context"
-import { useHederaWallet } from "@/context/hedera-wallet-context"
+import { Building2, CheckCircle2, Circle, Loader2, AlertCircle, ImagePlus, X, Wallet } from "lucide-react"
 import { useWallet } from "@/context/wallet-context"
+import { explainChainError } from "@/lib/market"
+import { marketAddress, explorerAddress } from "@/lib/ats/config"
 
-// Safe JSON parser to avoid crashes on empty or non-JSON responses
-async function parseJsonSafe(res: Response) {
-  const text = await res.text();
-  try {
-    return text ? JSON.parse(text) : null;
-  } catch {
-    return null;
-  }
+type StepId = "upload" | "token" | "marketRole" | "issuerRoles" | "listing" | "publish"
+
+const STEPS: { id: StepId; label: string; wallet: boolean }[] = [
+  { id: "upload", label: "Upload photos", wallet: false },
+  { id: "token", label: "Create the property token (ATS equity)", wallet: true },
+  { id: "marketRole", label: "Allow Tedera Market to mint shares to buyers", wallet: true },
+  { id: "issuerRoles", label: "Give yourself dividend and investor-list permissions", wallet: true },
+  { id: "listing", label: "Open the sale", wallet: true },
+  { id: "publish", label: "Publish the property page", wallet: false },
+]
+
+type StepState = "todo" | "running" | "done" | "error"
+
+interface Progress {
+  imageUrls?: string[]
+  tokenId?: string
+  tokenAddress?: string
+  done: StepId[]
 }
 
-interface PropertyFormData {
-  title: string
-  location: string
-  type: string
-  description: string
-  totalValue: string
-  totalShares: string
-  expectedYield: string
-  sustainabilityScore: string
-  tags: string[]
-  area: string
-  imageUrl: string
-  images: File[]
-  tokenId: string
+const DRAFT_KEY = "tedera-listing-draft"
+
+const emptyForm = {
+  name: "",
+  symbol: "",
+  location: "",
+  type: "real-estate" as "real-estate" | "forest" | "solar",
+  description: "",
+  totalShares: "",
+  pricePerShare: "",
+  nominalValue: "",
+  expectedYield: "",
+  area: "",
+  established: "",
+  tags: "",
+  whitelistOnly: false,
+  saleDays: "",
 }
 
-interface CreatedProperty {
-  id: string
-  title: string
-  location: string
-  type: string
-  tokenAddress: string
-  saleContractAddress: string
-  dividendContractAddress: string
-  totalShares: string
-  totalValue: string
-  createdAt: string
-}
+export function CreatePropertyForm({ onCreated }: { onCreated?: () => void }) {
+  const { isAuthenticated, accountId, connect, connecting, ensureWallet, authFetch } = useWallet()
+  const [form, setForm] = useState(emptyForm)
+  const [files, setFiles] = useState<File[]>([])
+  const [progress, setProgress] = useState<Progress>({ done: [] })
+  const [stepState, setStepState] = useState<Partial<Record<StepId, StepState>>>({})
+  const [error, setError] = useState<string | null>(null)
+  const [running, setRunning] = useState(false)
+  const [createdId, setCreatedId] = useState<string | null>(null)
 
-export function CreatePropertyForm() {
-  const { user, wallet, isAuthenticated, connectWallet } = useAuth()
-  const { isConnected: hederaConnected, connect: connectHederaWallet, error: hederaError } = useHederaWallet()
-  const { account: walletAccount, provider: walletProvider, connect: connectMetaMask, connecting } = useWallet()
-  const [formData, setFormData] = useState<PropertyFormData>({
-    title: "",
-    location: "",
-    type: "",
-    description: "",
-    totalValue: "",
-    totalShares: "",
-    expectedYield: "",
-    sustainabilityScore: "",
-    tags: [],
-    area: "",
-    imageUrl: "",
-    images: [],
-    tokenId: "",
-  })
-
-  const [newTag, setNewTag] = useState("")
-  const [isSubmitting, setIsSubmitting] = useState(false)
-  const [submitStatus, setSubmitStatus] = useState<"idle" | "success" | "error">("idle")
-  const [dragActive, setDragActive] = useState(false)
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  const [createdProperties, setCreatedProperties] = useState<CreatedProperty[]>([])
-
-  // Load created properties from localStorage on mount
-  useState(() => {
+  // Resume an interrupted listing (e.g. the wallet was closed half-way).
+  useEffect(() => {
     try {
-      const stored = localStorage.getItem('createdProperties')
-      if (stored) {
-        setCreatedProperties(JSON.parse(stored))
-      }
-    } catch (e) {
-      console.warn('Failed to load created properties', e)
-    }
-  })
+      const raw = localStorage.getItem(DRAFT_KEY)
+      if (!raw) return
+      const draft = JSON.parse(raw)
+      if (draft.accountId && draft.accountId !== accountId) return
+      setForm({ ...emptyForm, ...draft.form })
+      setProgress(draft.progress ?? { done: [] })
+      const states: Partial<Record<StepId, StepState>> = {}
+      for (const id of draft.progress?.done ?? []) states[id as StepId] = "done"
+      setStepState(states)
+    } catch {}
+  }, [accountId])
 
-  const handleInputChange = (field: keyof PropertyFormData, value: string) => {
-    setFormData((prev) => ({ ...prev, [field]: value }))
+  const saveDraft = (p: Progress) => {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ accountId, form, progress: p }))
   }
 
-  const addTag = () => {
-    if (newTag.trim() && !formData.tags.includes(newTag.trim())) {
-      setFormData((prev) => ({ ...prev, tags: [...prev.tags, newTag.trim()] }))
-      setNewTag("")
-    }
-  }
+  const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm((f) => ({ ...f, [key]: value }))
 
-  const removeTag = (tagToRemove: string) => {
-    setFormData((prev) => ({ ...prev, tags: prev.tags.filter((tag) => tag !== tagToRemove) }))
-  }
+  const totalShares = Number.parseInt(form.totalShares) || 0
+  const price = Number.parseFloat(form.pricePerShare) || 0
+  const valid =
+    form.name.trim().length >= 3 &&
+    /^[A-Za-z0-9]{2,10}$/.test(form.symbol) &&
+    totalShares > 0 &&
+    price > 0 &&
+    !!marketAddress
 
-  const handleFileSelect = (files: FileList | null) => {
-    if (!files) return
+  const markStep = (id: StepId, state: StepState) => setStepState((s) => ({ ...s, [id]: state }))
 
-    const validFiles = Array.from(files).filter((file) => {
-      const isValidType = file.type.startsWith("image/")
-      const isValidSize = file.size <= 10 * 1024 * 1024 // 10MB limit
-      return isValidType && isValidSize
-    })
-
-    setFormData((prev) => ({
-      ...prev,
-      images: [...prev.images, ...validFiles].slice(0, 10), // Max 10 images
-    }))
-  }
-
-  const handleDrag = (e: React.DragEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
-    if (e.type === "dragenter" || e.type === "dragover") {
-      setDragActive(true)
-    } else if (e.type === "dragleave") {
-      setDragActive(false)
-    }
-  }
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
-    setDragActive(false)
-    handleFileSelect(e.dataTransfer.files)
-  }
-
-  const removeImage = (index: number) => {
-    setFormData((prev) => ({
-      ...prev,
-      images: prev.images.filter((_, i) => i !== index),
-    }))
-  }
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-
-    console.log('🚀 Starting property creation...');
-    console.log('📊 Wallet state:', { walletAccount, isAuthenticated, hederaConnected });
-
-    setIsSubmitting(true)
-    setSubmitStatus("idle")
-
+  async function runStep(id: StepId, p: Progress, fn: () => Promise<Partial<Progress> | void>): Promise<Progress> {
+    if (p.done.includes(id)) return p
+    markStep(id, "running")
     try {
-      console.log('🚀 Creating property (contracts will be deployed on backend)...');
+      const patch = (await fn()) || {}
+      const next = { ...p, ...patch, done: [...p.done, id] }
+      setProgress(next)
+      saveDraft(next)
+      markStep(id, "done")
+      return next
+    } catch (err) {
+      markStep(id, "error")
+      throw err
+    }
+  }
 
-      // Upload all images first if any
-      const uploadedImageUrls: string[] = [];
-      if (formData.images.length > 0) {
-        const token = localStorage.getItem('hedera-auth-token');
-        if (!token) {
-          throw new Error('Authentication required. Please ensure your wallet is connected and you are authenticated.');
+  async function submit() {
+    if (!valid || !accountId) return
+    setRunning(true)
+    setError(null)
+    try {
+      await ensureWallet()
+      const sdk = await import("@/lib/ats/sdk")
+      const actions = await import("@/lib/market-actions")
+      let p = progress
+
+      p = await runStep("upload", p, async () => {
+        const imageUrls: string[] = []
+        for (const file of files) {
+          const body = new FormData()
+          body.append("file", file)
+          const res = await authFetch("/api/upload", { method: "POST", body })
+          const json = await res.json()
+          if (!res.ok) throw new Error(json.error ?? `Upload failed for ${file.name}`)
+          imageUrls.push(json.imageUrl)
         }
-        
-        // Upload all images
-        for (const imageFile of formData.images) {
-          const formDataUpload = new FormData();
-          formDataUpload.append('file', imageFile);
-          
-          const uploadResponse = await fetch('/api/upload', {
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${token}`
-            },
-            body: formDataUpload,
-          });
-
-          if (uploadResponse.ok) {
-            const uploadResult = await uploadResponse.json();
-            uploadedImageUrls.push(uploadResult.imageUrl);
-          } else {
-            console.warn('Image upload failed for:', imageFile.name);
-          }
-        }
-      }
-
-      // Use first uploaded image as main image (for backward compatibility)
-      const mainImageUrl = uploadedImageUrls.length > 0 
-        ? uploadedImageUrls[0] 
-        : (formData.imageUrl || "/placeholder.svg");
-
-      // Deploy contracts from frontend using MetaMask
-      console.log('🚀 Starting contract deployments from frontend...');
-      console.log('📋 Property details:', {
-        title: formData.title,
-        totalShares: formData.totalShares,
-        totalValue: formData.totalValue,
-        pricePerShare: parseFloat(formData.totalValue) / parseInt(formData.totalShares)
-      });
-
-      // Check if MetaMask is available
-      if (!walletProvider) {
-        throw new Error('Please connect your MetaMask wallet first');
-      }
-
-      const { ethers } = await import('ethers');
-      const signer = walletProvider.getSigner();
-
-      // Import contract ABIs
-      const PropertySaleABI = await import('@/lib/contracts/PropertySale.json');
-      const DividendDistributorABI = await import('@/lib/contracts/DividendDistributor.json');
-
-      // Compute price per share using integer math in wei to avoid NaN/Infinity/rounding
-      const totalValueWei = ethers.utils.parseUnits((formData.totalValue || "0").toString(), 18);
-      const sharesBN = ethers.BigNumber.from(formData.totalShares || "0");
-
-      if (sharesBN.lte(0)) {
-        throw new Error('Total Shares must be greater than 0');
-      }
-      if (totalValueWei.lte(0)) {
-        throw new Error('Total Property Value (HBAR) must be greater than 0');
-      }
-
-      const pricePerWholeTokenInWei = totalValueWei.div(sharesBN);
-      const saleDuration = 30 * 24 * 60 * 60; // 30 days in seconds
-
-      // Deploy PropertySale contract
-      console.log('📝 Step 1/3: Deploying PropertySale Contract...');
-      const PropertySaleFactory = new ethers.ContractFactory(
-        PropertySaleABI.abi,
-        PropertySaleABI.bytecode,
-        signer
-      );
-
-      // PropertySale expects total shares in wei (18 decimals) to match ERC20 token format
-      const totalSharesInWei = ethers.utils.parseUnits(formData.totalShares, 18);
-      
-      // pricePerWholeTokenInWei is already computed as integer division above
-      
-      console.log('📊 Deploying PropertySale with:');
-      console.log('   Token:', formData.tokenId);
-      console.log('   Price per whole token (HBAR):', ethers.utils.formatEther(pricePerWholeTokenInWei));
-      console.log('   Price per whole token (wei):', pricePerWholeTokenInWei.toString());
-      console.log('   Total shares:', formData.totalShares, 'tokens');
-      console.log('   Total shares (wei):', totalSharesInWei.toString());
-      
-      const propertySale = await PropertySaleFactory.deploy(
-        formData.tokenId,
-        pricePerWholeTokenInWei, // ✅ Price in wei per whole token
-        totalSharesInWei, // ✅ Total shares in wei format to match ERC20 decimals
-        saleDuration
-      );
-
-      await propertySale.deployed();
-      const saleAddress = propertySale.address;
-      console.log('✅ PropertySale deployed:', saleAddress);
-
-      // Sanity check on-chain constructor state to prevent unit mismatches
-      try {
-        const onChainPrice: any = await propertySale.pricePerShare();
-        const onChainTotalShares: any = await propertySale.totalShares();
-        console.log('🔎 On-chain pricePerShare (wei):', onChainPrice.toString());
-        console.log('🔎 On-chain totalShares (wei):', onChainTotalShares.toString());
-
-        if (!onChainPrice.eq(pricePerWholeTokenInWei)) {
-          throw new Error(
-            `Deployed pricePerShare mismatch. expected=${pricePerWholeTokenInWei.toString()} got=${onChainPrice.toString()}`
-          );
-        }
-        if (!onChainTotalShares.eq(totalSharesInWei)) {
-          throw new Error(
-            `Deployed totalShares mismatch. expected=${totalSharesInWei.toString()} got=${onChainTotalShares.toString()}`
-          );
-        }
-      } catch (e) {
-        console.error('❌ Deployment sanity check failed:', e);
-        throw new Error(
-          'Deployment sanity check failed (price/totalShares). Please re-enter values and try again.'
-        );
-      }
-
-      // Transfer tokens to PropertySale contract so it can sell them
-      console.log('📝 Step 2/3: Transferring tokens to PropertySale contract...');
-      const TokenABI = [
-        'function transfer(address to, uint256 amount) returns (bool)',
-        'function balanceOf(address account) view returns (uint256)',
-        'function approve(address spender, uint256 amount) returns (bool)'
-      ];
-      const tokenContract = new ethers.Contract(formData.tokenId, TokenABI, signer);
-
-      // Check deployer's balance
-      const deployerAddress = await signer.getAddress();
-      const balance = await tokenContract.balanceOf(deployerAddress);
-      
-      // Convert totalShares to wei (18 decimals) to match token balance format
-      const tokensNeeded = ethers.utils.parseUnits(formData.totalShares, 18);
-      
-      // Format balances for display (convert from wei to whole tokens)
-      const balanceInTokens = ethers.utils.formatUnits(balance, 18);
-      const neededInTokens = formData.totalShares;
-      
-      console.log('📊 Your token balance:', balanceInTokens, 'tokens');
-      console.log('📊 Tokens needed:', neededInTokens, 'tokens');
-      console.log('📊 Balance (in wei):', balance.toString());
-      console.log('📊 Needed (in wei):', tokensNeeded.toString());
-
-      // Validate sufficient balance
-      if (balance.lt(tokensNeeded)) {
-        throw new Error(
-          `Insufficient token balance. You have ${balanceInTokens} tokens but need ${neededInTokens}. ` +
-          `Please make sure you own the tokens from the token contract address you provided (${formData.tokenId}). ` +
-          `You may need to create a new equity token first using the "Create Equity Token" tab.`
-        );
-      }
-
-      // Transfer all shares to PropertySale contract (in wei)
-      const transferTx = await tokenContract.transfer(
-        saleAddress,
-        tokensNeeded
-      );
-      await transferTx.wait();
-      console.log('✅ Tokens transferred to PropertySale contract');
-
-      // Verify the transfer
-      const saleContractBalance = await tokenContract.balanceOf(saleAddress);
-      const saleBalanceInTokens = ethers.utils.formatUnits(saleContractBalance, 18);
-      console.log('✅ PropertySale contract now holds:', saleBalanceInTokens, 'tokens');
-      console.log('✅ Balance in wei:', saleContractBalance.toString());
-
-      if (!saleContractBalance.eq(tokensNeeded)) {
-        throw new Error(
-          `Token transfer mismatch. expected=${tokensNeeded.toString()} got=${saleContractBalance.toString()}`
-        );
-      }
-
-      // Deploy DividendDistributor contract
-      console.log('📝 Step 3/3: Deploying DividendDistributor Contract...');
-      const DividendDistributorFactory = new ethers.ContractFactory(
-        DividendDistributorABI.abi,
-        DividendDistributorABI.bytecode,
-        signer
-      );
-
-      const dividendDistributor = await DividendDistributorFactory.deploy(formData.tokenId);
-      await dividendDistributor.deployed();
-      const dividendAddress = dividendDistributor.address;
-      console.log('✅ DividendDistributor deployed:', dividendAddress);
-
-      const tokenAddress = formData.tokenId;
-
-      console.log('✅ All 3 contracts deployed successfully!');
-      console.log('📄 Token address:', tokenAddress);
-      console.log('📄 Sale contract address:', saleAddress);
-      console.log('📄 Dividend contract address:', dividendAddress);
-
-      // Call the API to create the property with real contract addresses
-      const token = localStorage.getItem('hedera-auth-token');
-      if (!token) {
-        throw new Error('Authentication required. Please ensure your wallet is connected and you are authenticated.');
-      }
-      
-      // Ensure images array is always sent, even if empty
-      // If we have uploaded images, use them; otherwise include the cover image if available
-      const imagesArray = uploadedImageUrls.length > 0 
-        ? uploadedImageUrls 
-        : (mainImageUrl && mainImageUrl !== "/placeholder.svg" ? [mainImageUrl] : []);
-
-      console.log('📤 Sending property data with images:', {
-        image: mainImageUrl,
-        images: imagesArray,
-        imageCount: imagesArray.length,
-        uploadedCount: uploadedImageUrls.length
-      });
-
-      const response = await fetch('/api/properties', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          name: formData.title,
-          location: formData.location,
-          description: formData.description,
-          totalShares: parseInt(formData.totalShares),
-          pricePerShare: parseFloat(formData.totalValue) / parseInt(formData.totalShares),
-          tokenId: tokenAddress, // Real token address
-          saleContractAddress: saleAddress, // Real sale contract address
-          dividendContractAddress: dividendAddress, // Real dividend contract address
-          type: formData.type,
-          image: mainImageUrl,
-          images: imagesArray, // Always send array (either uploaded images or fallback to cover image)
-          expectedYield: parseFloat(formData.expectedYield) || 8.5,
-          sustainabilityScore: parseInt(formData.sustainabilityScore) || 85,
-          tags: formData.tags,
-          area: formData.area,
-          established: new Date().getFullYear().toString(),
-        }),
-      });
-
-      console.log("[PropertyCreation] Response:", response.status, response.statusText);
-
-      if (!response.ok) {
-        const payload = await parseJsonSafe(response);
-        if (response.status === 401) {
-          throw new Error('Authentication failed. Please log in again or reconnect your wallet.');
-        }
-        throw new Error(payload?.error || `HTTP ${response.status}`);
-      }
-
-      const result = (await parseJsonSafe(response)) || {};
-      console.log("[PropertyCreation] Parsed JSON:", result);
-
-      // Store the created property
-      const newProperty: CreatedProperty = {
-        id: result.property?.id || Date.now().toString(),
-        title: formData.title,
-        location: formData.location,
-        type: formData.type,
-        tokenAddress: tokenAddress,
-        saleContractAddress: saleAddress,
-        dividendContractAddress: dividendAddress,
-        totalShares: formData.totalShares,
-        totalValue: formData.totalValue,
-        createdAt: new Date().toISOString(),
-      }
-
-      setCreatedProperties((prev) => {
-        const updated = [newProperty, ...prev]
-        try {
-          localStorage.setItem('createdProperties', JSON.stringify(updated))
-        } catch (e) {
-          console.warn('Failed to persist created properties', e)
-        }
-        return updated
+        return { imageUrls }
       })
 
-      setSubmitStatus("success")
-      setIsSubmitting(false)
+      p = await runStep("token", p, async () => {
+        const created = await sdk.createPropertyToken(
+          {
+            name: form.name.trim(),
+            symbol: form.symbol.trim(),
+            totalShares,
+            nominalValue: form.nominalValue || form.pricePerShare,
+            currency: "USD",
+            whitelistOnly: form.whitelistOnly,
+          },
+          accountId,
+        )
+        return { tokenId: created.tokenId, tokenAddress: created.evmTokenAddress }
+      })
 
-      // Reset form after success
-      setTimeout(() => {
-        setSubmitStatus("idle")
-        setFormData({
-          title: "",
-          location: "",
-          type: "",
-          description: "",
-          totalValue: "",
-          totalShares: "",
-          expectedYield: "",
-          sustainabilityScore: "",
-          tags: [],
-          area: "",
-          imageUrl: "",
-          images: [],
-          tokenId: "",
+      p = await runStep("marketRole", p, async () => {
+        await sdk.grantRole(p.tokenId!, sdk.ATS_ROLES.ISSUER, marketAddress)
+      })
+
+      p = await runStep("issuerRoles", p, async () => {
+        await sdk.grantIssuerOperatorRoles(p.tokenId!, accountId)
+      })
+
+      p = await runStep("listing", p, async () => {
+        const days = Number.parseInt(form.saleDays) || 0
+        const saleEnd = days > 0 ? new Date(Date.now() + days * 86_400_000) : undefined
+        await actions.createListing(p.tokenAddress!, price, totalShares, saleEnd)
+      })
+
+      let propertyId: string | null = null
+      p = await runStep("publish", p, async () => {
+        const res = await authFetch("/api/properties", {
+          method: "POST",
+          body: JSON.stringify({
+            name: form.name.trim(),
+            symbol: form.symbol.trim().toUpperCase(),
+            location: form.location || undefined,
+            type: form.type,
+            description: form.description || undefined,
+            image: p.imageUrls?.[0],
+            images: p.imageUrls ?? [],
+            expectedYield: form.expectedYield ? Number(form.expectedYield) : undefined,
+            area: form.area || undefined,
+            established: form.established || undefined,
+            tags: form.tags.split(",").map((t) => t.trim()).filter(Boolean),
+            tokenId: p.tokenId,
+            tokenAddress: p.tokenAddress,
+          }),
         })
-      }, 3000)
-    } catch (error) {
-      console.error('❌ Property creation error:', error);
+        const json = await res.json()
+        if (!res.ok && res.status !== 409) throw new Error(json.error ?? "Could not publish the property page")
+        propertyId = json.property?._id ?? null
+      })
 
-      let errorMessage = 'Unknown error';
-      if (error instanceof Error) {
-        errorMessage = error.message;
-
-        // Provide helpful error messages
-        if (errorMessage.includes('user rejected') || errorMessage.includes('User denied')) {
-          errorMessage = 'Transaction rejected in MetaMask. Please try again and approve all 3 transactions.';
-        } else if (errorMessage.includes('insufficient funds')) {
-          errorMessage = 'Insufficient HBAR balance. You need ~10 HBAR to deploy all contracts. Get testnet HBAR from portal.hedera.com';
-        } else if (errorMessage.includes('Asset Tokenization SDK not available')) {
-          errorMessage = 'Failed to load Hedera SDK. Please refresh the page and try again.';
-        } else if (errorMessage.includes('MetaMask not available')) {
-          errorMessage = 'MetaMask not detected. Please install MetaMask extension and refresh the page.';
-        }
-      }
-
-      alert(`Failed to create property: ${errorMessage}`);
-      setSubmitStatus("error");
-      setIsSubmitting(false);
+      localStorage.removeItem(DRAFT_KEY)
+      setCreatedId(propertyId ?? "done")
+      onCreated?.()
+    } catch (err) {
+      console.error("Listing failed", err)
+      setError(explainChainError(err))
+    } finally {
+      setRunning(false)
     }
   }
 
-  const isFormValid =
-    formData.title &&
-    formData.location &&
-    formData.type &&
-    formData.totalValue &&
-    formData.totalShares &&
-    formData.tokenId
+  function reset() {
+    localStorage.removeItem(DRAFT_KEY)
+    setForm(emptyForm)
+    setFiles([])
+    setProgress({ done: [] })
+    setStepState({})
+    setError(null)
+    setCreatedId(null)
+  }
 
-  if (submitStatus === "success") {
+  if (!isAuthenticated) {
     return (
-      <Card className="border-green-200 bg-green-50">
-        <CardContent className="p-8 text-center">
-          <CheckCircle className="h-16 w-16 text-green-600 mx-auto mb-4" />
-          <h3 className="text-xl font-semibold text-green-800 mb-2">Property Listed Successfully!</h3>
-          <p className="text-green-700 mb-4">
-            {formData.title} has been added to the marketplace with {formData.totalShares} shares available for
-            investment.
-          </p>
-          <Badge variant="outline" className="bg-green-100 border-green-300 text-green-800">
-            Property ID: PROP-{Date.now()}
-          </Badge>
-        </CardContent>
-      </Card>
+      <div className="text-center py-12">
+        <Wallet className="h-12 w-12 text-slate-300 mx-auto mb-4" />
+        <h3 className="text-xl font-semibold text-slate-900 mb-2">Connect a wallet to list a property</h3>
+        <p className="text-slate-500 mb-6">Your wallet becomes the owner of the property token. No approval from Tedera is needed.</p>
+        <Button onClick={() => connect().catch(() => {})} disabled={connecting} className="bg-emerald-600 hover:bg-emerald-700">
+          {connecting ? "Connecting…" : "Connect wallet"}
+        </Button>
+      </div>
     )
   }
 
+  if (createdId) {
+    return (
+      <div className="text-center py-12">
+        <CheckCircle2 className="h-12 w-12 text-emerald-600 mx-auto mb-4" />
+        <h3 className="text-xl font-semibold text-slate-900 mb-2">{form.name} is live</h3>
+        <p className="text-slate-500 mb-2">Investors can buy shares now. You manage it from the My properties tab.</p>
+        {progress.tokenAddress && (
+          <a className="text-sm text-emerald-700 underline" href={explorerAddress(progress.tokenAddress)} target="_blank" rel="noreferrer">
+            View the token on HashScan
+          </a>
+        )}
+        <div className="mt-6">
+          <Button variant="outline" onClick={reset}>List another property</Button>
+        </div>
+      </div>
+    )
+  }
+
+  const locked = running || progress.done.includes("token")
+
   return (
-    <div className="max-w-4xl mx-auto p-6 space-y-8">
-      {/* Wallet Connection Status */}
-      {!walletAccount && (
-        <Card className="border-orange-200 bg-orange-50">
-          <CardContent className="pt-6">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-orange-100 rounded-lg">
-                <Coins className="h-5 w-5 text-orange-600" />
-              </div>
-              <div className="flex-1">
-                <h3 className="font-semibold text-orange-900">Wallet Connection Required</h3>
-                <p className="text-sm text-orange-700">
-                  Please connect your wallet to create a property.
-                </p>
-              </div>
-              <Button 
-                onClick={() => connectMetaMask()}
-                className="bg-orange-600 hover:bg-orange-700"
-              >
-                {connecting ? 'Connecting...' : 'Connect Wallet'}
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-    <Card className="border-0 shadow-xl bg-white rounded-3xl overflow-hidden">
-      <CardHeader className="bg-gradient-to-r from-slate-50 to-slate-100 border-b border-slate-200 px-8 py-8 text-[rgba(255,255,255,1)] bg-[rgba(255,255,255,1)]">
-        <CardTitle className="text-3xl font-bold text-slate-800 flex items-center gap-3">
-          <div className="p-3 bg-emerald-500 rounded-2xl">
-            <Building2 className="h-8 w-8 text-white" />
+    <div className="grid gap-8 lg:grid-cols-[1fr_360px]">
+      <div className="space-y-6">
+        <Section title="Property">
+          <Field label="Name *">
+            <Input value={form.name} disabled={locked} onChange={(e) => set("name", e.target.value)} placeholder="Riverside Apartments" />
+          </Field>
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="Token symbol *" hint="2–10 letters or digits">
+              <Input value={form.symbol} disabled={locked} onChange={(e) => set("symbol", e.target.value.toUpperCase())} placeholder="RVSD" maxLength={10} />
+            </Field>
+            <Field label="Type">
+              <Select value={form.type} onValueChange={(v) => set("type", v as typeof form.type)}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="real-estate">Real estate</SelectItem>
+                  <SelectItem value="solar">Solar / energy</SelectItem>
+                  <SelectItem value="forest">Forest / land</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
           </div>
-          List New Property
-        </CardTitle>
-        <p className="text-slate-600 mt-2 text-lg">Add a new real-world asset to the marketplace</p>
-      </CardHeader>
-      <CardContent className="p-8">
-        <form onSubmit={handleSubmit} className="space-y-10">
-          <div className="space-y-6">
-            <div className="flex items-center gap-3 mb-6">
-              <div className="p-2 bg-emerald-100 rounded-xl">
-                <Coins className="h-5 w-5 text-emerald-600" />
-              </div>
-              <h3 className="text-2xl font-bold text-slate-800">Equity Token</h3>
-            </div>
-            <div className="rounded-2xl p-6 space-y-4 bg-white border-2 border-emerald-200">
-              <div className="space-y-3">
-                <Label htmlFor="tokenId" className="text-base font-semibold text-slate-700 flex items-center gap-2">
-                  Equity Token Address *
-                  <Badge className="bg-emerald-600 text-white px-2 py-1 text-xs font-semibold">REQUIRED</Badge>
-                </Label>
-                <Input
-                  id="tokenId"
-                  value={formData.tokenId}
-                  onChange={(e) => handleInputChange("tokenId", e.target.value)}
-                  placeholder="Enter the token contract address (e.g., 0x1234...)"
-                  required
-                  className="h-14 text-lg font-semibold border-2 border-emerald-300 rounded-xl focus:border-emerald-500 focus:ring-emerald-500 bg-white shadow-md placeholder:text-emerald-400 text-emerald-800"
-                />
-                <div className="space-y-2">
-                  <p className="text-sm text-emerald-700 font-medium bg-emerald-100 p-3 rounded-lg border border-emerald-200">
-                    💡 <strong>Important:</strong> This address must match an existing Equity Token that YOU OWN.
-                  </p>
-                  <p className="text-xs text-amber-700 font-medium bg-amber-50 p-3 rounded-lg border border-amber-200">
-                    ⚠️ <strong>Before creating a property:</strong><br/>
-                    1. Go to the "Create Equity Token" tab<br/>
-                    2. Create a new equity token with your desired shares<br/>
-                    3. Copy the token address from the created token<br/>
-                    4. Paste it here<br/><br/>
-                    <strong>You must own at least {formData.totalShares || '[number]'} tokens</strong> from that token contract, 
-                    which will be transferred to the PropertySale contract for users to purchase.
-                  </p>
-                </div>
-              </div>
-            </div>
+          <Field label="Location">
+            <Input value={form.location} onChange={(e) => set("location", e.target.value)} placeholder="Cluj-Napoca, Romania" />
+          </Field>
+          <Field label="Description">
+            <Textarea rows={4} value={form.description} onChange={(e) => set("description", e.target.value)} />
+          </Field>
+          <div className="grid grid-cols-3 gap-4">
+            <Field label="Expected yield %">
+              <Input type="number" min="0" step="0.1" value={form.expectedYield} onChange={(e) => set("expectedYield", e.target.value)} />
+            </Field>
+            <Field label="Area">
+              <Input value={form.area} onChange={(e) => set("area", e.target.value)} placeholder="1,200 m²" />
+            </Field>
+            <Field label="Established">
+              <Input value={form.established} onChange={(e) => set("established", e.target.value)} placeholder="2019" />
+            </Field>
           </div>
-
-          <Separator />
-
-          <div className="space-y-6">
-            <div className="flex items-center gap-3 mb-6">
-              <div className="p-3 bg-slate-100 rounded-2xl">
-                <Building2 className="h-8 w-8 text-slate-600" />
-              </div>
-              <h3 className="text-2xl font-bold text-slate-800">Basic Information</h3>
-            </div>
-            <div className="rounded-2xl p-6 space-y-6 bg-[rgba(255,255,255,1)]">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-3">
-                  <Label htmlFor="title" className="text-base font-semibold text-slate-700">
-                    Property Title *
-                  </Label>
-                  <Input
-                    id="title"
-                    value={formData.title}
-                    onChange={(e) => handleInputChange("title", e.target.value)}
-                    placeholder="e.g., Amazon Rainforest Conservation"
-                    required
-                    className="h-12 text-base border-slate-300 rounded-xl focus:border-emerald-500 focus:ring-emerald-500"
-                  />
+          <Field label="Tags" hint="Comma-separated">
+            <Input value={form.tags} onChange={(e) => set("tags", e.target.value)} placeholder="residential, rental income" />
+          </Field>
+          <Field label="Photos">
+            <div className="flex flex-wrap gap-3">
+              {files.map((f, i) => (
+                <div key={i} className="relative h-20 w-28 rounded-lg overflow-hidden border">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={URL.createObjectURL(f)} alt="" className="h-full w-full object-cover" />
+                  {!progress.done.includes("upload") && (
+                    <button type="button" className="absolute top-1 right-1 bg-white/90 rounded-full p-0.5" onClick={() => setFiles(files.filter((_, j) => j !== i))}>
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
                 </div>
-                <div className="space-y-3">
-                  <Label htmlFor="location" className="text-base font-semibold text-slate-700">
-                    Location *
-                  </Label>
-                  <Input
-                    id="location"
-                    value={formData.location}
-                    onChange={(e) => handleInputChange("location", e.target.value)}
-                    placeholder="e.g., Brazil"
-                    required
-                    className="h-12 text-base border-slate-300 rounded-xl focus:border-emerald-500 focus:ring-emerald-500"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-3">
-                  <Label htmlFor="type" className="text-base font-semibold text-slate-700">
-                    Property Type *
-                  </Label>
-                  <Select value={formData.type} onValueChange={(value) => handleInputChange("type", value)}>
-                    <SelectTrigger className="h-12 text-base border-slate-300 rounded-xl focus:border-emerald-500 focus:ring-emerald-500">
-                      <SelectValue placeholder="Select property type" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="forest">Forest Conservation</SelectItem>
-                      <SelectItem value="solar">Solar Energy</SelectItem>
-                      <SelectItem value="real-estate">Real Estate</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-3">
-                  <Label htmlFor="area" className="text-base font-semibold text-slate-700">
-                    Area/Size
-                  </Label>
-                  <Input
-                    id="area"
-                    value={formData.area}
-                    onChange={(e) => handleInputChange("area", e.target.value)}
-                    placeholder="e.g., 1,000 hectares"
-                    className="h-12 text-base border-slate-300 rounded-xl focus:border-emerald-500 focus:ring-emerald-500"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <Label htmlFor="description" className="text-base font-semibold text-slate-700">
-                  Description
-                </Label>
-                <Textarea
-                  id="description"
-                  value={formData.description}
-                  onChange={(e) => handleInputChange("description", e.target.value)}
-                  placeholder="Describe the property and its investment potential..."
-                  rows={4}
-                  className="text-base border-slate-300 rounded-xl focus:border-emerald-500 focus:ring-emerald-500 resize-none"
-                />
-              </div>
-            </div>
-          </div>
-
-          <Separator />
-
-          <div className="space-y-6">
-            <div className="flex items-center gap-3 mb-6">
-              <div className="p-2 rounded-xl bg-[rgba(241,245,249,1)]">
-                <DollarSign className="h-5 w-5 text-[rgba(69,85,108,1)]" />
-              </div>
-              <h3 className="text-2xl font-bold text-slate-800">Financial Information</h3>
-            </div>
-            <div className="rounded-2xl p-6 space-y-6 bg-[rgba(255,255,255,1)]">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                <div className="space-y-3">
-                  <Label htmlFor="totalValue" className="text-base font-semibold text-slate-700">
-                    Total Property Value (HBAR) *
-                  </Label>
-                  <Input
-                    id="totalValue"
-                    type="number"
-                    value={formData.totalValue}
-                    onChange={(e) => handleInputChange("totalValue", e.target.value)}
-                    placeholder="2,500,000"
-                    required
-                    className="h-12 text-base border-slate-300 rounded-xl focus:border-emerald-500 focus:ring-emerald-500"
-                  />
-                </div>
-                <div className="space-y-3">
-                  <Label htmlFor="totalShares" className="text-base font-semibold text-slate-700">
-                    Total Shares *
-                  </Label>
-                  <Input
-                    id="totalShares"
-                    type="number"
-                    value={formData.totalShares}
-                    onChange={(e) => handleInputChange("totalShares", e.target.value)}
-                    placeholder="10,000"
-                    required
-                    className="h-12 text-base border-slate-300 rounded-xl focus:border-emerald-500 focus:ring-emerald-500"
-                  />
-                </div>
-                <div className="space-y-3">
-                  <Label htmlFor="expectedYield" className="text-base font-semibold text-slate-700">
-                    Expected Yield (%)
-                  </Label>
-                  <Input
-                    id="expectedYield"
-                    type="number"
-                    step="0.1"
-                    value={formData.expectedYield}
-                    onChange={(e) => handleInputChange("expectedYield", e.target.value)}
-                    placeholder="8.5"
-                    className="h-12 text-base border-slate-300 rounded-xl focus:border-emerald-500 focus:ring-emerald-500"
-                  />
-                </div>
-              </div>
-
-              {formData.totalValue && formData.totalShares && (
-                <div className="bg-white p-6 rounded-2xl border border-emerald-200 shadow-sm">
-                  <div className="text-sm font-medium text-slate-600 mb-2">Price per share:</div>
-                  <div className="text-3xl font-bold text-emerald-600">
-                    {(Number.parseFloat(formData.totalValue) / Number.parseFloat(formData.totalShares)).toFixed(6)} HBAR
-                  </div>
-                </div>
+              ))}
+              {!progress.done.includes("upload") && (
+                <label className="h-20 w-28 rounded-lg border-2 border-dashed flex items-center justify-center cursor-pointer text-slate-400 hover:text-slate-600">
+                  <ImagePlus className="h-6 w-6" />
+                  <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => setFiles([...files, ...Array.from(e.target.files ?? [])])} />
+                </label>
               )}
             </div>
+          </Field>
+        </Section>
+
+        <Section title="Sale terms">
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="Shares for sale *" hint="Whole shares; this is the token's max supply">
+              <Input type="number" min="1" step="1" value={form.totalShares} disabled={locked} onChange={(e) => set("totalShares", e.target.value)} placeholder="10000" />
+            </Field>
+            <Field label="Price per share (HBAR) *">
+              <Input type="number" min="0" step="0.01" value={form.pricePerShare} disabled={progress.done.includes("listing")} onChange={(e) => set("pricePerShare", e.target.value)} placeholder="25" />
+            </Field>
           </div>
-
-          <Separator />
-
-          <div className="space-y-6">
-            <div className="flex items-center gap-3 mb-6">
-              <div className="p-2 rounded-xl bg-[rgba(241,245,249,1)]">
-                <Leaf className="h-5 w-5 text-[rgba(69,85,108,1)]" />
-              </div>
-              <h3 className="text-2xl font-bold text-slate-800">Images & Details</h3>
-            </div>
-            <div className="rounded-2xl p-6 space-y-6 bg-background">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-3">
-                  <Label htmlFor="sustainabilityScore" className="text-base font-semibold text-slate-700">
-                    Sustainability Score (0-100)
-                  </Label>
-                  <Input
-                    id="sustainabilityScore"
-                    type="number"
-                    min="0"
-                    max="100"
-                    value={formData.sustainabilityScore}
-                    onChange={(e) => handleInputChange("sustainabilityScore", e.target.value)}
-                    placeholder="95"
-                    className="h-12 text-base border-slate-300 rounded-xl focus:border-emerald-500 focus:ring-emerald-500"
-                  />
-                </div>
-                <div className="space-y-3">
-                  <Label htmlFor="imageUrl" className="text-base font-semibold text-slate-700">
-                    Image URL (Optional)
-                  </Label>
-                  <Input
-                    id="imageUrl"
-                    value={formData.imageUrl}
-                    onChange={(e) => handleInputChange("imageUrl", e.target.value)}
-                    placeholder="https://example.com/image.jpg"
-                    className="h-12 text-base border-slate-300 rounded-xl focus:border-emerald-500 focus:ring-emerald-500"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-4">
-                <Label className="text-base font-semibold text-slate-700">
-                  Property Images (Max 10 images, 10MB each)
-                </Label>
-
-                <div
-                  className={`relative border-2 border-dashed rounded-2xl p-8 text-center transition-all duration-200 ${
-                    dragActive
-                      ? "border-emerald-500 bg-emerald-50"
-                      : "border-slate-300 hover:border-emerald-400 hover:bg-slate-50"
-                  }`}
-                  onDragEnter={handleDrag}
-                  onDragLeave={handleDrag}
-                  onDragOver={handleDrag}
-                  onDrop={handleDrop}
-                >
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    accept="image/*"
-                    onChange={(e) => handleFileSelect(e.target.files)}
-                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                  />
-
-                  <div className="space-y-4">
-                    <div className="mx-auto w-16 h-16 bg-emerald-100 rounded-2xl flex items-center justify-center">
-                      <ImageIcon className="h-8 w-8 text-emerald-600" />
-                    </div>
-                    <div>
-                      <p className="text-lg font-semibold text-slate-700 mb-2">Drop images here or click to browse</p>
-                      <p className="text-sm text-slate-500">Supports JPG, PNG, GIF up to 10MB each</p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="h-12 px-6 rounded-xl border-emerald-300 text-emerald-600 hover:bg-emerald-50"
-                    >
-                      <Upload className="h-4 w-4 mr-2" />
-                      Choose Files
-                    </Button>
-                  </div>
-                </div>
-
-                {/* Image Preview Grid */}
-                {formData.images.length > 0 && (
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 mt-6">
-                    {formData.images.map((file, index) => (
-                      <div key={index} className="relative group">
-                        <div className="aspect-square rounded-xl overflow-hidden bg-slate-100 border border-slate-200">
-                          <img
-                            src={URL.createObjectURL(file) || "/placeholder.svg"}
-                            alt={`Preview ${index + 1}`}
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                        <Button
-                          type="button"
-                          variant="destructive"
-                          size="sm"
-                          onClick={() => removeImage(index)}
-                          className="absolute -top-2 -right-2 h-8 w-8 p-0 rounded-full opacity-0 group-hover:opacity-100 transition-opacity"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                        <p className="text-xs text-slate-500 mt-2 truncate">{file.name}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-4">
-                <Label className="text-base font-semibold text-slate-700">Tags</Label>
-                <div className="flex gap-3">
-                  <Input
-                    value={newTag}
-                    onChange={(e) => setNewTag(e.target.value)}
-                    placeholder="Add a tag..."
-                    onKeyPress={(e) => e.key === "Enter" && (e.preventDefault(), addTag())}
-                    className="h-12 text-base border-slate-300 rounded-xl focus:border-emerald-500 focus:ring-emerald-500"
-                  />
-                  <Button
-                    type="button"
-                    onClick={addTag}
-                    variant="outline"
-                    size="sm"
-                    className="h-12 px-6 rounded-xl border-slate-300 bg-transparent"
-                  >
-                    <Plus className="h-4 w-4 mr-2" />
-                    Add
-                  </Button>
-                </div>
-                {formData.tags.length > 0 && (
-                  <div className="flex flex-wrap gap-3 mt-4">
-                    {formData.tags.map((tag) => (
-                      <Badge
-                        key={tag}
-                        variant="outline"
-                        className="flex items-center gap-2 px-4 py-2 text-sm bg-white border-slate-300 rounded-xl"
-                      >
-                        {tag}
-                        <button
-                          type="button"
-                          onClick={() => removeTag(tag)}
-                          className="ml-1 hover:text-red-500 transition-colors"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </Badge>
-                    ))}
-                  </div>
-                )}
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="Sale length (days)" hint="Leave empty for no deadline">
+              <Input type="number" min="0" step="1" value={form.saleDays} disabled={progress.done.includes("listing")} onChange={(e) => set("saleDays", e.target.value)} />
+            </Field>
+            <Field label="Nominal value per share" hint="Informational, stored on the token">
+              <Input value={form.nominalValue} disabled={locked} onChange={(e) => set("nominalValue", e.target.value)} placeholder={form.pricePerShare || "25"} />
+            </Field>
+          </div>
+          <div className="flex items-center justify-between rounded-xl border p-4">
+            <div>
+              <div className="font-medium text-slate-900">Approved investors only</div>
+              <div className="text-sm text-slate-500">
+                Off: anyone can buy and you can block wallets. On: you approve each wallet before it can buy.
               </div>
             </div>
+            <Switch checked={form.whitelistOnly} disabled={locked} onCheckedChange={(v) => set("whitelistOnly", v)} />
           </div>
-
-          <div className="flex justify-end pt-6">
-            <Button
-              type="submit"
-              disabled={!isFormValid || isSubmitting}
-              className="min-w-[240px] h-14 text-lg font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl shadow-lg hover:shadow-xl transition-all duration-200"
-            >
-              {isSubmitting ? (
-                <>
-                  <div className="h-5 w-5 animate-spin rounded-full border-2 border-white border-t-transparent mr-3" />
-                  Listing Property...
-                </>
-              ) : (
-                <>
-                  <Plus className="h-5 w-5 mr-3" />
-                  List Property
-                </>
-              )}
-            </Button>
-          </div>
-        </form>
-      </CardContent>
-    </Card>
-
-    {/* Created Properties List */}
-    {createdProperties.length > 0 && (
-      <Card className="border-0 shadow-sm rounded-2xl overflow-hidden bg-white">
-        <CardHeader className="bg-slate-50/50 border-b border-slate-100 pb-4">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-emerald-100 rounded-xl">
-              <CheckCircle className="h-5 w-5 text-emerald-600" />
+          {totalShares > 0 && price > 0 && (
+            <div className="text-sm text-slate-600">
+              Raise if fully sold: <span className="font-semibold text-slate-900">{(totalShares * price).toLocaleString()} HBAR</span>
             </div>
-            <CardTitle className="text-lg font-semibold text-slate-900">
-              Created Property Listings ({createdProperties.length})
-            </CardTitle>
-          </div>
+          )}
+        </Section>
+      </div>
+
+      <Card className="h-fit rounded-2xl border-slate-200 lg:sticky lg:top-6">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Building2 className="h-4 w-4 text-emerald-600" /> Publish
+          </CardTitle>
         </CardHeader>
-        <CardContent className="p-6">
-          <div className="space-y-4">
-            {createdProperties.map((property) => (
-              <div
-                key={property.id}
-                className="p-4 border border-slate-200 rounded-xl bg-slate-50/50 hover:bg-slate-50 transition-colors"
-              >
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-4">
-                    <div>
-                      <h3 className="font-semibold text-slate-900 text-lg">
-                        {property.title}
-                      </h3>
-                      <p className="text-sm text-slate-500 mt-1">
-                        {property.location} • {property.type}
-                      </p>
-                    </div>
-                    <Badge className="bg-emerald-100 text-emerald-700 border border-emerald-200">
-                      {Number(property.totalShares).toLocaleString()} shares
-                    </Badge>
-                  </div>
-
-                  <Separator />
-
-                  <div className="space-y-3">
-                    <div>
-                      <span className="text-xs text-slate-500 font-medium">Equity Token Address</span>
-                      <div className="flex items-center gap-2 mt-1">
-                        <code className="text-xs bg-white px-3 py-1.5 rounded border border-slate-200 font-mono flex-1">
-                          {property.tokenAddress}
-                        </code>
-                        <a
-                          href={`https://hashscan.io/testnet/contract/${property.tokenAddress}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-emerald-600 hover:text-emerald-700 p-1.5 hover:bg-emerald-50 rounded transition-colors"
-                          title="View on HashScan"
-                        >
-                          <ExternalLink className="h-4 w-4" />
-                        </a>
-                      </div>
-                    </div>
-
-                    <div>
-                      <span className="text-xs text-slate-500 font-medium">PropertySale Contract</span>
-                      <div className="flex items-center gap-2 mt-1">
-                        <code className="text-xs bg-white px-3 py-1.5 rounded border border-slate-200 font-mono flex-1">
-                          {property.saleContractAddress}
-                        </code>
-                        <a
-                          href={`https://hashscan.io/testnet/contract/${property.saleContractAddress}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-emerald-600 hover:text-emerald-700 p-1.5 hover:bg-emerald-50 rounded transition-colors"
-                          title="View on HashScan"
-                        >
-                          <ExternalLink className="h-4 w-4" />
-                        </a>
-                      </div>
-                    </div>
-
-                    <div>
-                      <span className="text-xs text-slate-500 font-medium">DividendDistributor Contract</span>
-                      <div className="flex items-center gap-2 mt-1">
-                        <code className="text-xs bg-white px-3 py-1.5 rounded border border-slate-200 font-mono flex-1">
-                          {property.dividendContractAddress}
-                        </code>
-                        <a
-                          href={`https://hashscan.io/testnet/contract/${property.dividendContractAddress}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-emerald-600 hover:text-emerald-700 p-1.5 hover:bg-emerald-50 rounded transition-colors"
-                          title="View on HashScan"
-                        >
-                          <ExternalLink className="h-4 w-4" />
-                        </a>
-                      </div>
-                    </div>
-                  </div>
-
-                  <p className="text-xs text-slate-400 mt-3">
-                    Created {new Date(property.createdAt).toLocaleString()}
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
+        <CardContent className="space-y-4">
+          <ol className="space-y-3">
+            {STEPS.map((step) => {
+              const state = stepState[step.id] ?? "todo"
+              return (
+                <li key={step.id} className="flex items-start gap-3 text-sm">
+                  {state === "done" ? (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600 mt-0.5 shrink-0" />
+                  ) : state === "running" ? (
+                    <Loader2 className="h-4 w-4 text-emerald-600 animate-spin mt-0.5 shrink-0" />
+                  ) : state === "error" ? (
+                    <AlertCircle className="h-4 w-4 text-red-600 mt-0.5 shrink-0" />
+                  ) : (
+                    <Circle className="h-4 w-4 text-slate-300 mt-0.5 shrink-0" />
+                  )}
+                  <span className={state === "done" ? "text-slate-500" : "text-slate-800"}>
+                    {step.label}
+                    {step.wallet && <span className="text-slate-400"> · wallet</span>}
+                  </span>
+                </li>
+              )
+            })}
+          </ol>
+          <p className="text-xs text-slate-500">
+            You will approve four transactions in your wallet. If one fails or you close the wallet, press the button again to continue from that step.
+          </p>
+          {!marketAddress && (
+            <div className="text-sm text-amber-700 bg-amber-50 p-3 rounded-lg">The market contract address is not configured for this deployment.</div>
+          )}
+          {error && <div className="text-sm text-red-700 bg-red-50 p-3 rounded-lg">{error}</div>}
+          <Button className="w-full bg-emerald-600 hover:bg-emerald-700" disabled={!valid || running} onClick={submit}>
+            {running ? (
+              <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Working…</>
+            ) : progress.done.length > 0 ? (
+              "Continue"
+            ) : (
+              "Create and list property"
+            )}
+          </Button>
+          {progress.done.length > 0 && !running && (
+            <button type="button" className="text-xs text-slate-500 underline w-full" onClick={reset}>
+              Discard this draft
+            </button>
+          )}
         </CardContent>
       </Card>
-    )}
+    </div>
+  )
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="space-y-4">
+      <h3 className="text-lg font-semibold text-slate-900">{title}</h3>
+      <div className="space-y-4">{children}</div>
+    </div>
+  )
+}
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="space-y-1.5">
+      <Label className="text-sm font-medium text-slate-700">{label}</Label>
+      {children}
+      {hint && <p className="text-xs text-slate-500">{hint}</p>}
     </div>
   )
 }

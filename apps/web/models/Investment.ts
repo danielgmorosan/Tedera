@@ -5,6 +5,7 @@ export interface IInvestment {
   property: Types.ObjectId;
   shares: number;
   amount: number;
+  transactionId?: string;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -15,6 +16,7 @@ const InvestmentSchema = new Schema<IInvestment>(
     property: { type: Schema.Types.ObjectId, ref: "Property", required: true },
     shares: { type: Number, required: true },
     amount: { type: Number, required: true },
+    transactionId: { type: String, unique: true, sparse: true },
   },
   { timestamps: true }
 );

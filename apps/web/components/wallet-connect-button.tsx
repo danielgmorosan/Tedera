@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils";
 
 // Using our new wallet context
 import { useWallet } from "@/context/wallet-context";
+import { hederaConfig, explorerAddress } from "@/lib/ats/config";
 
 interface WalletConnectButtonProps {
   isExpanded?: boolean;
@@ -36,7 +37,8 @@ export function WalletConnectButton({ isExpanded = false }: WalletConnectButtonP
   const connecting = walletContext?.connecting || false;
   const connect = walletContext?.connect || (async () => {});
   const disconnect = walletContext?.disconnect || (() => {});
-  const provider = walletContext?.provider || null;
+  const accountId = walletContext?.accountId || null;
+  const kind = walletContext?.kind || null;
 
   const handleConnect = async () => {
     setConnectionError("");
@@ -50,15 +52,12 @@ export function WalletConnectButton({ isExpanded = false }: WalletConnectButtonP
   };
 
   const copyAddress = () => {
-    if (account) navigator.clipboard.writeText(account);
+    if (accountId) navigator.clipboard.writeText(accountId);
   };
 
   const openExplorer = () => {
     if (!account) return;
-    window.open(
-      `https://hashscan.io/testnet/account/${account}`,
-      "_blank"
-    );
+    window.open(explorerAddress(accountId ?? account), "_blank");
   };
 
   const isConnected = !!account;
@@ -122,7 +121,7 @@ export function WalletConnectButton({ isExpanded = false }: WalletConnectButtonP
             <div className="flex-1">
               <div className="flex items-center gap-2 mb-1">
                 <span className="text-sm font-semibold text-slate-900">
-                  {account ? `${account.slice(0, 6)}...${account.slice(-4)}` : "Anonymous User"}
+                  {accountId ?? (account ? `${account.slice(0, 6)}...${account.slice(-4)}` : "Anonymous User")}
                 </span>
                 <Badge
                   variant="outline"
@@ -133,7 +132,7 @@ export function WalletConnectButton({ isExpanded = false }: WalletConnectButtonP
                 </Badge>
               </div>
               <div className="text-xs text-slate-500">
-                MetaMask Wallet
+                {kind === "evm" ? "EVM wallet (e.g. MetaMask)" : "Hedera wallet (e.g. HashPack)"}
               </div>
             </div>
           </div>
@@ -145,11 +144,11 @@ export function WalletConnectButton({ isExpanded = false }: WalletConnectButtonP
                 variant="outline"
                 className="text-xs bg-slate-50 text-slate-600 rounded-full"
               >
-                Hedera Testnet
+                Hedera {hederaConfig.network}
               </Badge>
             </div>
             <div className="flex justify-between items-center">
-              <span className="text-xs text-slate-500">Address</span>
+              <span className="text-xs text-slate-500">EVM address</span>
               <span className="font-mono text-xs text-slate-600 max-w-32 truncate">
                 {account}
               </span>

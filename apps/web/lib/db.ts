@@ -1,32 +1,24 @@
 import mongoose from "mongoose";
 
-// Read env inside the function to avoid failing at import/build time
-
 interface MongooseCache {
   conn: typeof mongoose | null;
   promise: Promise<typeof mongoose> | null;
 }
 
-// @ts-expect-error attach to global
-let cached: MongooseCache = global._mongooseCache || {
-  conn: null,
-  promise: null,
-};
-// @ts-expect-error attach to global
-if (!global._mongooseCache) global._mongooseCache = cached;
+const globalForMongoose = globalThis as unknown as { _mongooseCache?: MongooseCache };
+const cached: MongooseCache = (globalForMongoose._mongooseCache ??= { conn: null, promise: null });
 
 export async function dbConnect() {
-  const MONGODB_URI = process.env.MONGODB_URI || "mongodb+srv://asr3012003:DJDWHrDKDt1uEK4m@siddxcluster.2ffjy.mongodb.net/tedera?retryWrites=true&w=majority&appName=SiddxCluster"
-  console.log("MONGODB_URI", MONGODB_URI);
-  if (!MONGODB_URI) {
-    throw new Error("Missing MONGODB_URI env");
-  }
+  // Read inside the function so `next build` does not need the secret.
+  const uri = process.env.MONGODB_URI;
+  if (!uri) throw new Error("MONGODB_URI is not set");
   if (cached.conn) return cached.conn;
-  if (!cached.promise) {
-    cached.promise = mongoose
-      .connect(MONGODB_URI, { dbName: "tedera" })
-      .then((m) => m);
+  cached.promise ??= mongoose.connect(uri, { dbName: process.env.MONGODB_DB || "tedera" });
+  try {
+    cached.conn = await cached.promise;
+  } catch (err) {
+    cached.promise = null;
+    throw err;
   }
-  cached.conn = await cached.promise;
   return cached.conn;
 }

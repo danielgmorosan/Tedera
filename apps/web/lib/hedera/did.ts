@@ -21,7 +21,7 @@ export function createDIDIdentifier(accountId: string): string {
   }
 
   // Format: did:hedera:testnet:accountId
-  return `did:hedera:testnet:${accountId}`;
+  return `did:hedera:${process.env.NEXT_PUBLIC_HEDERA_NETWORK || "testnet"}:${accountId}`;
 }
 
 /**

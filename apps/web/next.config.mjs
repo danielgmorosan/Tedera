@@ -1,5 +1,18 @@
 import { createRequire } from 'module';
+import path from 'path';
 const require = createRequire(import.meta.url);
+
+// The ATS SDK keeps its active wallet adapter in an internal DI container.
+// lib/ats/sdk.ts reaches it through this alias (same file as the SDK's own
+// import, so it is the same singleton). See the comment in lib/ats/sdk.ts.
+const atsSdkEsmEntry = require
+  .resolve('@hashgraph/asset-tokenization-sdk')
+  .replace(/build[\\/]cjs[\\/]src[\\/]index\.js$/, 'build/esm/src/index.js');
+const atsInjectable = path.join(path.dirname(atsSdkEsmEntry), 'core', 'injectable', 'Injectable.js');
+
+// hedera-wallet-connect (nested under the ATS SDK) needs @hiero-ledger/proto as a
+// peer dependency; npm installs it under apps/web, which the nested package can't see.
+const hieroProto = path.dirname(require.resolve('@hiero-ledger/proto/package.json'));
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
@@ -36,6 +49,8 @@ const nextConfig = {
     // Handle node: scheme imports
     config.resolve.alias = {
       ...config.resolve.alias,
+      'ats-sdk-internal/injectable': atsInjectable,
+      '@hiero-ledger/proto$': hieroProto,
       'node:buffer': require.resolve('buffer'),
       'node:util': require.resolve('util'),
       'node:crypto': require.resolve('crypto-browserify'),
@@ -78,21 +93,22 @@ const nextConfig = {
       )
     );
     
-    // Provide global polyfills
-    config.plugins.push(
+    // Provide global polyfills (browser bundles only)
+    if (!isServer) config.plugins.push(
       new webpack.ProvidePlugin({
         Buffer: ['buffer', 'Buffer'],
         process: 'process/browser',
       })
     );
     
-    // Exclude contracts package from webpack processing to avoid import.meta issues
+    // Note: @hashgraph/asset-tokenization-contracts used to be listed in
+    // `externals` here, which left it undefined in the browser bundle and
+    // broke the ATS SDK at runtime. It must be bundled on the client.
     config.externals = [
       ...(config.externals || []),
       'rdf-canonize-native',
       '@mattrglobal/node-bbs-signatures',
       '@mattrglobal/bbs-signatures',
-      /^@hashgraph\/asset-tokenization-contracts/,
     ];
 
     // Ignore specific modules that cause issues
@@ -105,6 +121,8 @@ const nextConfig = {
     return config;
   },
   serverExternalPackages: [
+    '@hiero-ledger/sdk',
+    '@hiero-ledger/proto',
     '@hashgraph/asset-tokenization-sdk',
     '@hashgraph/sdk',
     '@hashgraph/hedera-custodians-integration',

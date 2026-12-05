@@ -1,32 +1,45 @@
 import { Schema, models, model, Types } from "mongoose";
 
+/**
+ * Off-chain metadata for a property. The token, sale terms and ownership live
+ * on-chain (ATS equity + TederaMarket listing); figures cached here
+ * (pricePerShare, totalShares, availableShares) are refreshed from the chain
+ * and are for display only.
+ */
 export interface IProperty {
   name: string;
   location?: string;
   description?: string;
-  totalShares: number;
-  availableShares: number;
-  pricePerShare: number;
-  createdBy: Types.ObjectId;
-  // Additional marketplace fields
   type?: "forest" | "solar" | "real-estate";
   image?: string;
-  images?: string[]; // Array of image URLs for gallery
+  images?: string[];
   expectedYield?: number;
   sustainabilityScore?: number;
   tags?: string[];
   area?: string;
   established?: string;
-  lastDistribution?: string;
-  nextDistribution?: string;
+  documents?: { name: string; url: string }[];
+
+  // Issuer (owner of the ATS token and the market listing)
+  createdBy: Types.ObjectId;
+  issuerAccountId: string;
+  issuerAddress: string; // lower-case EVM address
+
+  // On-chain identifiers
+  tokenId: string; // ATS diamond Hedera id, 0.0.x
+  tokenAddress: string; // ATS diamond EVM address, lower-case
+  symbol?: string;
+
+  // Cached from TederaMarket (display only)
+  totalShares: number;
+  availableShares: number;
+  pricePerShare: number; // HBAR
   status?: "open" | "closed";
-  revenueGenerated?: number;
-  // Blockchain fields
-  tokenAddress?: string;
-  evmTokenAddress?: string;
-  saleContractAddress?: string;
-  dividendContractAddress?: string;
-  transactionId?: string;
+  syncedAt?: Date;
+
+  // Moderation: hides a listing from the marketplace without touching the chain
+  hidden?: boolean;
+
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -36,32 +49,33 @@ const PropertySchema = new Schema<IProperty>(
     name: { type: String, required: true },
     location: { type: String },
     description: { type: String },
-    totalShares: { type: Number, required: true },
-    availableShares: { type: Number, required: true },
-    pricePerShare: { type: Number, required: true },
-    createdBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
-    // Additional marketplace fields
     type: { type: String, enum: ["forest", "solar", "real-estate"], default: "real-estate" },
     image: { type: String },
-    images: [{ type: String }], // Array of image URLs for gallery
-    expectedYield: { type: Number, default: 8.5 },
-    sustainabilityScore: { type: Number, default: 85 },
+    images: [{ type: String }],
+    expectedYield: { type: Number },
+    sustainabilityScore: { type: Number },
     tags: [{ type: String }],
     area: { type: String },
     established: { type: String },
-    lastDistribution: { type: String },
-    nextDistribution: { type: String },
+    documents: [{ name: String, url: String }],
+
+    createdBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    issuerAccountId: { type: String, required: true, index: true },
+    issuerAddress: { type: String, required: true, index: true, lowercase: true },
+
+    tokenId: { type: String, required: true },
+    tokenAddress: { type: String, required: true, unique: true, lowercase: true },
+    symbol: { type: String },
+
+    totalShares: { type: Number, required: true },
+    availableShares: { type: Number, required: true },
+    pricePerShare: { type: Number, required: true },
     status: { type: String, enum: ["open", "closed"], default: "open" },
-    revenueGenerated: { type: Number, default: 0 },
-    // Blockchain fields
-    tokenAddress: { type: String },
-    evmTokenAddress: { type: String },
-    saleContractAddress: { type: String },
-    dividendContractAddress: { type: String },
-    transactionId: { type: String },
+    syncedAt: { type: Date },
+
+    hidden: { type: Boolean, default: false, index: true },
   },
-  { timestamps: true }
+  { timestamps: true },
 );
 
-export const Property =
-  models.Property || model<IProperty>("Property", PropertySchema);
+export const Property = models.Property || model<IProperty>("Property", PropertySchema);

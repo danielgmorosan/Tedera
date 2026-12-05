@@ -13,7 +13,6 @@ import React, { useCallback, useEffect, useState } from "react";
 import { useToast } from "@/hooks/use-toast";
 import { useDividendDistribution } from "@/hooks/use-dividend-distribution";
 import { useWallet } from "@/context/wallet-context";
-import { ethers } from "ethers";
 import { PieChart, Coins, TrendingUp, TrendingDown, Gift } from "lucide-react";
 
 interface HoldingData {
@@ -31,7 +30,7 @@ interface HoldingData {
   aiInsight: string;
   image: string;
   claimableAmount?: number;
-  dividendContractAddress?: string;
+  tokenAddress?: string;
 }
 
 interface HoldingsTableProps {
@@ -117,137 +116,53 @@ export default function HoldingsTable({ holdings, isDemoMode }: HoldingsTablePro
   const [claimingId, setClaimingId] = useState<string | null>(null);
   const [liveClaimable, setLiveClaimable] = useState<Record<string, number>>({});
   const { toast } = useToast();
-  const { getDistributionCount, claimDividend } = useDividendDistribution();
-  const { provider, account } = useWallet();
+  const { claimAll } = useDividendDistribution();
+  const { account } = useWallet();
 
   const toggleExpanded = useCallback((id: string) => {
     setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
   }, []);
 
-  // Fetch live claimable amount directly from contract
+  // Live claimable amount, read from TederaMarket (which reads the ATS snapshot).
   const fetchLiveClaimable = useCallback(async (holding: HoldingData) => {
+    if (!account || !holding.tokenAddress) return;
     try {
-      if (!provider || !account || !holding.dividendContractAddress) {
-        console.log('⚠️ Cannot fetch live claimable:', {
-          hasProvider: !!provider,
-          hasAccount: !!account,
-          hasContract: !!holding.dividendContractAddress,
-        });
-        return;
-      }
-
-      console.log(`🔍 Fetching live claimable for ${holding.name} from ${holding.dividendContractAddress}`);
-
-      const abi = [
-        "function getDistributionCount() view returns (uint256)",
-        "function hasClaimed(uint256 distributionId, address holder) view returns (bool)",
-        "function getClaimableDividend(uint256 distributionId, address holder) view returns (uint256)",
-      ];
-
-      const contract = new ethers.Contract(
-        holding.dividendContractAddress,
-        abi,
-        provider
-      );
-
-      const countBN = await contract.getDistributionCount();
-      const count = parseInt(countBN.toString(), 10);
-      console.log(`📊 Found ${count} distributions for ${holding.name}`);
-
-      if (count === 0) {
-        console.log(`📊 No distributions found for ${holding.name}`);
-        setLiveClaimable((prev) => ({ ...prev, [holding.id]: 0 }));
-        return;
-      }
-
-      // Iterate through all distributions and sum up unclaimed amounts
-      let total = ethers.BigNumber.from(0);
-
-      for (let i = 0; i < count; i++) {
-        try {
-          const claimed: boolean = await contract.hasClaimed(i, account);
-          console.log(`  Distribution ${i}: claimed=${claimed}`);
-          if (claimed) continue;
-
-          const amt: ethers.BigNumber = await contract.getClaimableDividend(i, account);
-          console.log(`  Distribution ${i}: claimable=${ethers.utils.formatUnits(amt, 8)} HBAR`);
-          if (amt && !amt.isZero()) {
-            total = total.add(amt);
-          }
-        } catch (err) {
-          // Skip this distribution if there's an error
-          console.warn(`Error checking distribution ${i} for ${holding.dividendContractAddress}:`, err);
-          continue;
-        }
-      }
-
-      const hbar = parseFloat(ethers.utils.formatUnits(total, 8));
-      console.log(`✅ Total claimable for ${holding.name}: ${hbar} HBAR`);
-      setLiveClaimable((prev) => ({ ...prev, [holding.id]: hbar }));
+      const { getHolderDividends } = await import("@/lib/market");
+      const d = await getHolderDividends(holding.tokenAddress, account);
+      setLiveClaimable((prev) => ({ ...prev, [holding.id]: d.claimableHbar }));
     } catch (error) {
-      console.error("❌ Error fetching live claimable amount:", error);
-      setLiveClaimable((prev) => ({ ...prev, [holding.id]: 0 }));
+      console.error("Error fetching claimable dividends:", error);
     }
-  }, [provider, account]);
+  }, [account]);
 
-  // Toggle expanded and fetch live data when expanding
   const onRowToggle = useCallback((holding: HoldingData) => {
     const wasExpanded = expanded[holding.id];
     toggleExpanded(holding.id);
-    
-    // Fetch live claimable when expanding (not collapsing)
-    if (!wasExpanded && !isDemoMode) {
-      // Delay to let state commit first
-      setTimeout(() => {
-        fetchLiveClaimable(holding);
-      }, 0);
-    }
+    if (!wasExpanded && !isDemoMode) setTimeout(() => fetchLiveClaimable(holding), 0);
   }, [expanded, toggleExpanded, fetchLiveClaimable, isDemoMode]);
 
   const handleClaimLatest = useCallback(
-    async (
-      holding: (HoldingData & { dividendContractAddress?: string })
-    ) => {
-      if (!holding.dividendContractAddress) {
-        toast({
-          title: "No dividend contract",
-          description: "Missing dividend distributor address.",
-          variant: "destructive",
-        });
-        return;
-      }
+    async (holding: HoldingData) => {
+      if (!holding.tokenAddress || !account) return;
       try {
         setClaimingId(holding.id);
-        const count = await getDistributionCount(
-          holding.dividendContractAddress
-        );
-        if (!count || count <= 0) {
-          toast({ title: "Nothing to claim", description: "No distributions found yet." });
+        const { getHolderDividends } = await import("@/lib/market");
+        const { claimableIds } = await getHolderDividends(holding.tokenAddress, account);
+        if (claimableIds.length === 0) {
+          toast({ title: "Nothing to claim", description: "No dividend is payable to you right now." });
           return;
         }
-        const latestId = count - 1;
-        const txHash = await claimDividend(
-          holding.dividendContractAddress,
-          latestId
-        );
-        toast({
-          title: "Claim submitted",
-          description: `Tx: ${txHash.substring(0, 10)}...`,
-        });
-        
-        // Refresh live claimable amount after successful claim
+        await claimAll(holding.tokenAddress, claimableIds);
+        toast({ title: "Dividends claimed", description: "The HBAR is in your wallet." });
         await fetchLiveClaimable(holding);
       } catch (err: any) {
-        toast({
-          title: "Claim failed",
-          description: err?.message || "Unknown error",
-          variant: "destructive",
-        });
+        const { explainChainError } = await import("@/lib/market");
+        toast({ title: "Claim failed", description: explainChainError(err), variant: "destructive" });
       } finally {
         setClaimingId(null);
       }
     },
-    [claimDividend, getDistributionCount, toast, fetchLiveClaimable]
+    [account, claimAll, toast, fetchLiveClaimable]
   );
   // Convert PropertyHolding to HoldingData format
   const realHoldings: HoldingData[] = holdings.map((h) => ({
@@ -266,7 +181,7 @@ export default function HoldingsTable({ holdings, isDemoMode }: HoldingsTablePro
       ? `${formatHBAR(h.claimableDividends)} available to claim`
       : 'No dividends available yet',
     image: h.propertyImage,
-    dividendContractAddress: h.dividendContractAddress,
+    tokenAddress: h.tokenAddress,
     claimableAmount: h.claimableDividends,
   }));
 
@@ -274,16 +189,16 @@ export default function HoldingsTable({ holdings, isDemoMode }: HoldingsTablePro
 
   // Optional: fetch live claimables for expanded rows when dependencies change
   useEffect(() => {
-    if (isDemoMode || !provider || !account) return;
+    if (isDemoMode || !account) return;
     Object.keys(expanded).forEach((id) => {
       if (expanded[id]) {
         const h = displayHoldings.find((x) => x.id === id);
-        if (h && h.dividendContractAddress) {
+        if (h && h.tokenAddress) {
           fetchLiveClaimable(h);
         }
       }
     });
-  }, [expanded, provider, account, isDemoMode, fetchLiveClaimable, displayHoldings]);
+  }, [expanded, account, isDemoMode, fetchLiveClaimable, displayHoldings]);
 
   return (
     <div className="bg-white rounded-lg shadow-sm border border-gray-100 overflow-hidden">

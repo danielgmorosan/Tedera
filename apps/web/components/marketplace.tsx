@@ -25,252 +25,8 @@ import {
   Wallet,
 } from "lucide-react";
 
-const mockProperties = [
-  {
-    id: "1",
-    title: "Amazon Rainforest Conservation",
-    location: "Brazil",
-    type: "forest",
-    image: "/lush-amazon-rainforest-canopy-aerial-view.jpg",
-    availableSupply: 25,
-    expectedYield: 8.5,
-    totalValue: 2500000,
-    sustainabilityScore: 92,
-    tags: ["Carbon Credits", "Biodiversity", "REDD+"],
-    description:
-      "1,000 hectares of pristine Amazon rainforest for conservation and carbon credit generation.",
-    status: "open", // added status for Open/Closed filter
-    revenueGenerated: null, // added revenue tracking for sold properties
-  },
-  {
-    id: "2",
-    title: "Solar Farm Texas",
-    location: "Texas, USA",
-    type: "solar",
-    image: "/large-solar-panel-farm-desert-landscape.jpg",
-    availableSupply: 40,
-    expectedYield: 12.3,
-    totalValue: 5000000,
-    sustainabilityScore: 88,
-    tags: ["Clean Energy", "Grid Connected", "Tax Credits"],
-    description:
-      "50MW solar installation with 25-year power purchase agreement.",
-    status: "open",
-    revenueGenerated: null,
-  },
-  {
-    id: "3",
-    title: "Sustainable Office Complex",
-    location: "Copenhagen, Denmark",
-    type: "real-estate",
-    image: "/modern-sustainable-office-building-green-architect.jpg",
-    availableSupply: 15,
-    expectedYield: 6.8,
-    totalValue: 8000000,
-    sustainabilityScore: 90,
-    tags: ["LEED Platinum", "Net Zero", "ESG Compliant"],
-    description:
-      "LEED Platinum certified office complex with net-zero energy consumption.",
-    status: "open",
-    revenueGenerated: null,
-  },
-  {
-    id: "4",
-    title: "Mangrove Restoration Project",
-    location: "Philippines",
-    type: "forest",
-    image: "/mangrove-forest-restoration-coastal-wetlands.jpg",
-    availableSupply: 60,
-    expectedYield: 7.2,
-    totalValue: 1200000,
-    sustainabilityScore: 85,
-    tags: ["Blue Carbon", "Coastal Protection", "Community Impact"],
-    description:
-      "500 hectares of mangrove restoration for coastal protection and carbon sequestration.",
-    status: "open",
-    revenueGenerated: null,
-  },
-  {
-    id: "5",
-    title: "Wind Farm Scotland",
-    location: "Scotland, UK",
-    type: "solar",
-    image: "/wind-turbines-scottish-highlands-renewable-energy.jpg",
-    availableSupply: 0, // sold out property
-    expectedYield: 9.8,
-    totalValue: 3500000,
-    sustainabilityScore: 87,
-    tags: ["Offshore Wind", "Grid Connected", "Long-term PPA"],
-    description:
-      "25 turbine offshore wind farm with 20-year power purchase agreement.",
-    status: "closed", // closed status for sold out
-    revenueGenerated: 420000, // added revenue for sold property
-  },
-  {
-    id: "6",
-    title: "Green Residential Development",
-    location: "Vancouver, Canada",
-    type: "real-estate",
-    image: "/sustainable-residential-development-green-building.jpg",
-    availableSupply: 20,
-    expectedYield: 5.5,
-    totalValue: 6500000,
-    sustainabilityScore: 89,
-    tags: ["Passive House", "Affordable Housing", "Community Solar"],
-    description:
-      "120-unit residential development with passive house standards and community amenities.",
-    status: "open",
-    revenueGenerated: null,
-  },
-  {
-    id: "7",
-    title: "Sahara Solar Complex",
-    location: "Morocco",
-    type: "solar",
-    image: "/massive-solar-panel-installation-in-sahara-desert-.jpg",
-    availableSupply: 35,
-    expectedYield: 11.2,
-    totalValue: 4200000,
-    sustainabilityScore: 84,
-    tags: ["Desert Solar", "Grid Export", "MENA Region"],
-    description:
-      "75MW concentrated solar power plant in the Sahara with molten salt storage technology.",
-    status: "open",
-    revenueGenerated: null,
-  },
-  {
-    id: "8",
-    title: "Kenyan Wildlife Conservancy",
-    location: "Kenya",
-    type: "forest",
-    image: "/african-savanna-wildlife-conservancy-with-acacia-t.jpg",
-    availableSupply: 45,
-    expectedYield: 6.8,
-    totalValue: 1800000,
-    sustainabilityScore: 91,
-    tags: ["Wildlife Protection", "Eco-Tourism", "Carbon Offset"],
-    description:
-      "15,000 hectare wildlife conservancy supporting local communities and endangered species protection.",
-    status: "open",
-    revenueGenerated: null,
-  },
-  {
-    id: "9",
-    title: "Mumbai Smart Office Tower",
-    location: "Mumbai, India",
-    type: "real-estate",
-    image: "/modern-smart-office-tower-mumbai-india-with-glass-.jpg",
-    availableSupply: 25,
-    expectedYield: 8.9,
-    totalValue: 12000000,
-    sustainabilityScore: 86,
-    tags: ["Smart Building", "LEED Gold", "Tech Hub"],
-    description:
-      "40-story smart office tower with AI-powered building management and rooftop solar installation.",
-    status: "open",
-    revenueGenerated: null,
-  },
-  {
-    id: "10",
-    title: "Australian Wind Farm",
-    location: "South Australia",
-    type: "solar",
-    image: "/wind-turbines-on-rolling-hills-south-australia-out.jpg",
-    availableSupply: 30,
-    expectedYield: 10.5,
-    totalValue: 5500000,
-    sustainabilityScore: 83,
-    tags: ["Onshore Wind", "Battery Storage", "Grid Stabilization"],
-    description:
-      "150MW wind farm with integrated battery storage system for grid stability and peak demand.",
-    status: "open",
-    revenueGenerated: null,
-  },
-  {
-    id: "11",
-    title: "Indonesian Peatland Restoration",
-    location: "Borneo, Indonesia",
-    type: "forest",
-    image: "/tropical-peatland-forest-restoration-borneo-indone.jpg",
-    availableSupply: 55,
-    expectedYield: 7.8,
-    totalValue: 2200000,
-    sustainabilityScore: 88,
-    tags: ["Peatland Restoration", "REDD+", "Biodiversity Hotspot"],
-    description:
-      "8,000 hectares of critical peatland restoration preventing CO2 emissions and protecting orangutan habitat.",
-    status: "open",
-    revenueGenerated: null,
-  },
-  {
-    id: "12",
-    title: "Dubai Green District",
-    location: "Dubai, UAE",
-    type: "real-estate",
-    image: "/futuristic-sustainable-district-dubai-uae-with-gre.jpg",
-    availableSupply: 15,
-    expectedYield: 9.2,
-    totalValue: 15000000,
-    sustainabilityScore: 89,
-    tags: ["Net Zero", "Smart City", "Desert Architecture"],
-    description:
-      "Mixed-use sustainable district with net-zero energy buildings and integrated renewable systems.",
-    status: "open",
-    revenueGenerated: null,
-  },
-  {
-    id: "13",
-    title: "Chilean Lithium Solar Farm",
-    location: "Atacama, Chile",
-    type: "solar",
-    image: "/solar-panels-in-atacama-desert-chile-with-mountain.jpg",
-    availableSupply: 40,
-    expectedYield: 13.1,
-    totalValue: 3800000,
-    sustainabilityScore: 82,
-    tags: ["High Altitude Solar", "Mining Integration", "Lithium Processing"],
-    description:
-      "100MW solar installation powering sustainable lithium extraction operations in the Atacama Desert.",
-    status: "open",
-    revenueGenerated: null,
-  },
-  {
-    id: "14",
-    title: "Norwegian Fjord Hydroelectric",
-    location: "Bergen, Norway",
-    type: "solar",
-    image: "/small-hydroelectric-dam-in-norwegian-fjord-with-mo.jpg",
-    availableSupply: 0,
-    expectedYield: 8.7,
-    totalValue: 4500000,
-    sustainabilityScore: 80,
-    tags: ["Hydroelectric", "Fjord Power", "Grid Export"],
-    description:
-      "25MW run-of-river hydroelectric facility harnessing fjord waterfall energy with minimal environmental impact.",
-    status: "closed",
-    revenueGenerated: 380000,
-  },
-  {
-    id: "15",
-    title: "Japanese Vertical Farm",
-    location: "Tokyo, Japan",
-    type: "real-estate",
-    image: "/modern-vertical-farm-building-tokyo-japan-with-led.jpg",
-    availableSupply: 20,
-    expectedYield: 7.4,
-    totalValue: 8500000,
-    sustainabilityScore: 87,
-    tags: ["Vertical Farming", "Urban Agriculture", "Food Security"],
-    description:
-      "12-story vertical farm producing 500 tons of vegetables annually using 95% less water than traditional farming.",
-    status: "open",
-    revenueGenerated: null,
-  },
-];
-
 export function Marketplace() {
   const isMobile = useIsMobile();
-  const { account, connecting, connect } = useWallet();
   const [properties, setProperties] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
@@ -298,7 +54,7 @@ export function Marketplace() {
         pricePerShare?: number;
         lastDistribution?: string;
         nextDistribution?: string;
-      } & { status?: string; revenueGenerated?: number | null })
+      } & { status?: "open" | "closed"; revenueGenerated?: number | null; tokenAddress?: string; tokenId?: string })
     | null
   >(null);
   const [currentPage, setCurrentPage] = useState(1);
@@ -312,29 +68,14 @@ export function Marketplace() {
     status: false,
   });
 
-  // Only fetch properties when wallet is connected
+  // The marketplace is public: anyone can browse, a wallet is only needed to buy.
   useEffect(() => {
     const fetchProperties = async () => {
-      if (!account) {
-        setProperties([]);
-        setLoading(false);
-        return;
-      }
-
       try {
         setLoading(true);
         const response = await fetch('/api/properties');
         if (response.ok) {
           const data = await response.json();
-          console.log('✅ Fetched properties:', data.properties?.length || 0, 'properties');
-          // Log image data for debugging
-          data.properties?.forEach((p: any, i: number) => {
-            console.log(`Property ${i + 1} (${p.name}):`, {
-              image: p.image,
-              images: p.images,
-              imageCount: p.images?.length || 0
-            });
-          });
           setProperties(data.properties || []);
         } else {
           console.error('❌ Failed to fetch properties:', response.status, response.statusText);
@@ -348,12 +89,12 @@ export function Marketplace() {
     };
 
     fetchProperties();
-  }, [account]);
+  }, []);
 
   const filteredProperties = properties.filter((property) => {
     const matchesSearch =
       property.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      property.location.toLowerCase().includes(searchTerm.toLowerCase());
+      (property.location ?? "").toLowerCase().includes(searchTerm.toLowerCase());
     const matchesCategory =
       selectedCategory === "all" || property.type === selectedCategory;
     const matchesRegion =
@@ -460,7 +201,8 @@ export function Marketplace() {
       title: property.name,
       availableSupply: availablePercentage,
       totalValue: totalValue,
-      saleContractAddress: property.saleContractAddress,
+      tokenAddress: property.tokenAddress,
+      tokenId: property.tokenId,
       totalShares: totalShares,
       availableShares: availableShares,
       pricePerShare: pricePerShare,
@@ -521,42 +263,8 @@ export function Marketplace() {
         </div>
       </div>
       
-      {/* Wallet Connection Prompt */}
-      {!account && (
-        <div className="flex justify-center items-center py-20">
-          <div className="text-center max-w-md mx-auto">
-            <div className="bg-white rounded-3xl p-12 shadow-sm border border-slate-100">
-              <Wallet className="h-16 w-16 text-slate-300 mx-auto mb-6" />
-              <h3 className="text-2xl font-semibold text-slate-900 mb-3">
-                Connect Your Wallet
-              </h3>
-              <p className="text-slate-500 text-lg mb-6">
-                Please connect your wallet to view and invest in sustainable properties.
-              </p>
-              <Button
-                onClick={connect}
-                disabled={connecting}
-                className="bg-emerald-500 hover:bg-emerald-600 text-white px-8 py-3 rounded-xl font-medium transition-all duration-200 shadow-md shadow-emerald-500/25"
-              >
-                {connecting ? (
-                  <>
-                    <div className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent mr-2"></div>
-                    Connecting...
-                  </>
-                ) : (
-                  <>
-                    <Wallet className="h-4 w-4 mr-2" />
-                    Connect Wallet
-                  </>
-                )}
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Main Content - Only show when wallet is connected */}
-      {account && (
+      {/* Main Content */}
+      {(
         <section className={`${isMobile ? 'p-4' : 'p-6 px-10'} space-y-6`}>
           <div className={`flex flex-col ${isMobile ? 'gap-4' : 'lg:flex-row gap-6'} items-center`}>
           <div className={`relative flex-1 ${isMobile ? 'w-full' : 'min-w-[320px]'}`}>
@@ -942,7 +650,8 @@ export function Marketplace() {
                   title: property.name,
                   availableSupply: availablePercentage,
                   totalValue: totalValue,
-                  saleContractAddress: property.saleContractAddress,
+                  tokenAddress: property.tokenAddress,
+      tokenId: property.tokenId,
                   totalShares: totalShares,
                   availableShares: availableShares,
                   pricePerShare: pricePerShare,
@@ -961,7 +670,8 @@ export function Marketplace() {
                       title: property.name,
                       availableSupply: availablePercentage,
                       totalValue: totalValue,
-                      saleContractAddress: property.saleContractAddress,
+                      tokenAddress: property.tokenAddress,
+      tokenId: property.tokenId,
                       totalShares: totalShares,
                       availableShares: availableShares,
                       pricePerShare: pricePerShare,

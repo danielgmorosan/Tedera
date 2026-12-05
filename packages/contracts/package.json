@@ -5,12 +5,11 @@
   "private": true,
   "scripts": {
     "compile": "hardhat compile",
-    "compile:force": "hardhat compile --force",
     "clean": "hardhat clean",
     "test": "hardhat test",
-    "deploy:all": "hardhat run scripts/deployAll.ts --network testnet",
-    "deploy:testnet": "hardhat run scripts/deployPropertyContracts.ts --network testnet",
-    "deploy:token": "hardhat run scripts/deployWithToken.ts --network testnet"
+    "export-abi": "hardhat run scripts/exportAbi.ts",
+    "deploy:testnet": "hardhat run scripts/deployMarket.ts --network testnet",
+    "deploy:mainnet": "hardhat run scripts/deployMarket.ts --network mainnet"
   },
   "dependencies": {
     "@openzeppelin/contracts": "^4.9.6",
@@ -26,4 +25,3 @@
     "typescript": "^5.8.2"
   }
 }
-
