@@ -3,6 +3,7 @@
 import { usePathname } from "next/navigation";
 import { WalletConnectButton } from "./wallet-connect-button";
 import { useWallet } from "@/context/wallet-context";
+import { explorerAddress } from "@/lib/ats/config";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { Copy, ExternalLink, LogOut } from "lucide-react";
@@ -69,7 +70,7 @@ const navData = [
     route: "/portfolio",
   },
   {
-    name: "Admin",
+    name: "My properties",
     icon: (
       <svg
         width="18"
@@ -95,6 +96,7 @@ export default function Sidebar() {
   const pathname = usePathname();
   const walletContext = useWallet();
   const account = walletContext?.account || null;
+  const accountId = walletContext?.accountId || null;
   const disconnect = walletContext?.disconnect || (() => {});
 
   const copyAddress = () => {
@@ -105,10 +107,7 @@ export default function Sidebar() {
 
   const openExplorer = () => {
     if (!account) return;
-    window.open(
-      `https://hashscan.io/testnet/account/${account}`,
-      "_blank"
-    );
+    window.open(explorerAddress(accountId ?? account), "_blank");
   };
 
   const handleDisconnect = () => {

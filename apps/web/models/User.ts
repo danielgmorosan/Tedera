@@ -5,6 +5,7 @@ export interface IUser {
   email?: string;
   passwordHash?: string;
   hederaAccountId?: string;
+  evmAddress?: string;
   did?: string; // Hedera DID identifier
   isKYCVerified: boolean;
   createdAt?: Date;
@@ -16,7 +17,8 @@ const UserSchema = new Schema<IUser>(
     username: { type: String, required: true, unique: true, index: true },
     email: { type: String, index: true },
     passwordHash: { type: String },
-    hederaAccountId: { type: String, index: true },
+    hederaAccountId: { type: String, index: true, unique: true, sparse: true },
+    evmAddress: { type: String, index: true, lowercase: true },
     did: { type: String, index: true }, // Hedera DID identifier
     isKYCVerified: { type: Boolean, default: false },
   },

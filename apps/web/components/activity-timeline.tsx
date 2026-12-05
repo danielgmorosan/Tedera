@@ -1,5 +1,7 @@
 "use client"
 
+import { explorerTx } from "@/lib/ats/config"
+
 import { useEffect, useState } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -159,17 +161,7 @@ export function ActivityTimeline({ propertyId }: ActivityTimelineProps) {
     return address.length > 10 ? `${address.slice(0, 6)}...${address.slice(-4)}` : address
   }
 
-  const getHederaExplorerUrl = (transactionId: string) => {
-    if (!transactionId) return "#"
-    // Hedera testnet explorer URL format
-    if (transactionId.startsWith("0x")) {
-      // EVM transaction
-      return `https://hashscan.io/testnet/transaction/${transactionId}`
-    } else {
-      // Hedera native transaction (format: 0.0.x-y)
-      return `https://hashscan.io/testnet/transaction/${transactionId}`
-    }
-  }
+  const getHederaExplorerUrl = (transactionId: string) => (transactionId ? explorerTx(transactionId) : "#")
 
   if (loading) {
     return (

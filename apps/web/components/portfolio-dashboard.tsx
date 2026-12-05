@@ -25,7 +25,7 @@ import { ethers } from "ethers";
 
 export default function PortfolioDashboard() {
   const { user, wallet } = useAuth();
-  const { provider: walletProvider, account: walletAccount } = useWallet();
+  const { account: walletAccount, token: authToken } = useWallet();
   const [selectedDateRange, setSelectedDateRange] = useState(() => {
     const now = new Date();
     const currentMonth = format(now, "MMM");
@@ -54,18 +54,15 @@ export default function PortfolioDashboard() {
   // Fetch portfolio data
   useEffect(() => {
     async function loadPortfolio() {
-      if (!walletAccount || !walletProvider) {
+      if (!walletAccount) {
         return;
       }
 
       setIsLoading(true);
       try {
-        const userHoldings = await fetchUserPortfolio(walletAccount, walletProvider);
+        const userHoldings = await fetchUserPortfolio(walletAccount, authToken || undefined);
         setHoldings(userHoldings);
-
-        // Get auth token for fetching historical data
-        const token = typeof window !== 'undefined' ? localStorage.getItem('hedera-auth-token') : null;
-        const portfolioMetrics = await calculatePortfolioMetrics(userHoldings, token || undefined);
+        const portfolioMetrics = await calculatePortfolioMetrics(userHoldings, walletAccount, authToken || undefined);
         setMetrics(portfolioMetrics);
       } catch (error) {
         console.error('Error loading portfolio:', error);
@@ -75,7 +72,7 @@ export default function PortfolioDashboard() {
     }
 
     loadPortfolio();
-  }, [walletAccount, walletProvider]);
+  }, [walletAccount, authToken]);
 
   // Get current date formatted as day of week, month day, year using date-fns
   const getCurrentDate = () => {
